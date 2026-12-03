@@ -67,7 +67,7 @@ For my initial analysis, I used the Haversine formula to calculate the distance 
 
 After reviewing the preliminary results, I decided to include an additional screening threshold of at least 1,000 miles within 12 hours. Although this distance is physically possible to travel within that time, I felt that repeated activity of this nature was worth looking into.
 
-The additional threshold resulted in 12 flagged pairs, all belonging to MPiddlesden66, with successful logins alternating between California and Illinois. None occurred on the same calendar day because all 12 pairs crossed midnight. While this pattern could be explained by a VPN or legitimate travel, I think the frequency of these location changes is worth investigating further.
+The additional threshold resulted in 12 flagged pairs, all belonging to MPiddlesden66, with logins alternating between California and Illinois. Seven pairs involved successful logins on both ends, while five included one failed attempt. None occurred on the same calendar day because all 12 pairs crossed midnight. While this pattern could be explained by a VPN or legitimate travel, I think the frequency of these location changes is worth investigating further.
 
 The agent's take:
 - Agent's answer: [paste it]
