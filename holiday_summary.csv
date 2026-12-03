@@ -1,0 +1,5 @@
+Holiday,Date,Weekday,ActualAttempts,ExpectedAttempts,DifferencePct,Baseline,BaselineDays,BaselineMin,BaselineMax,Usernames,SuccessfulAttempts,FailedAttempts,TopUserName,TopUserAttempts,NonUSAttempts,SupplementalActualExcludingTopUser,SupplementalDifferencePctExcludingTopUser
+Memorial Day,2022-05-30,Monday,164,8094.82,-97.97,Average of 28 non-holiday Mondays,28,7448,8816,114,134,30,JMace47,6,0,158,-98.05
+Independence Day,2022-07-04,Monday,8533,8094.82,5.41,Average of 28 non-holiday Mondays,28,7448,8816,73,75,8458,EJeanneau51,8445,8444,88,-98.91
+Labor Day,2022-09-05,Monday,169,8094.82,-97.91,Average of 28 non-holiday Mondays,28,7448,8816,119,139,30,SBenito53,5,0,164,-97.97
+Thanksgiving,2022-11-24,Thursday,180,8003.69,-97.75,Average of 29 non-holiday Thursdays,29,7293,8822,124,139,41,GWhitelock12,5,0,175,-97.81
