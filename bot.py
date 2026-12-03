@@ -22,6 +22,8 @@ FACTS_FILE = Path(__file__).parent / "FACTS.md"
 CHART_DIR = Path(__file__).parent / "charts"
 WEEKDAY_CHART = CHART_DIR / "logins_by_weekday.png"
 EMPLOYEE_LOGINS_FILE = Path(__file__).parent / "employee_logins.csv"
+FAILURE_RATE_CHART = CHART_DIR / "top15_failure_rates.png"
+TOP_N_FAILURE_RATES = 15
 WEEKDAY_ORDER = ["Monday", "Tuesday", "Wednesday", "Thursday",
                  "Friday", "Saturday", "Sunday"]
 
@@ -180,6 +182,86 @@ def employee_login_counts(logins, employees):
     }
 
 
+def username_failure_rates(logins, employees):
+    """Part 3: failure rate for every username in the login log.
+
+    Includes every username with at least one attempt, whether or not it is
+    in the employee file (so "Admin" is included). Every username here has at
+    least one attempt, so the denominator is never zero.
+
+    FailureRate = FailedAttempts / TotalAttempts
+    Sorted by FailureRate descending; ties broken by UserName A to Z.
+    """
+    rates = (
+        logins.assign(IsFailure=logins["LoginSuccess"] == "Failure")
+        .groupby("UserName")
+        .agg(TotalAttempts=("IsFailure", "size"), FailedAttempts=("IsFailure", "sum"))
+        .reset_index()
+    )
+    rates["FailureRate"] = rates["FailedAttempts"] / rates["TotalAttempts"]
+    rates["InEmployeeFile"] = rates["UserName"].isin(employees["UserName"])
+    rates = rates.sort_values(
+        ["FailureRate", "UserName"], ascending=[False, True],
+        kind="mergesort", ignore_index=True,
+    )
+    return {
+        "usernames": len(rates),
+        "top": rates.head(TOP_N_FAILURE_RATES),
+    }
+
+
+def chart_top_failure_rates(top, overall_failure_pct):
+    """Save a horizontal bar chart of the top failure rates.
+
+    Bars for usernames not in the employee file are orange; employees are
+    blue. A gray reference line marks the failure rate across all attempts.
+    """
+    CHART_DIR.mkdir(exist_ok=True)
+    text, muted, grid = "#191919", "#666666", "#e5e5e5"
+    employee_color, other_color, reference = "#257de0", "#f47230", "#8c8c8c"
+
+    data = top.iloc[::-1]  # highest rate at the top of the chart
+    pct = data["FailureRate"] * 100
+    colors = [employee_color if e else other_color for e in data["InEmployeeFile"]]
+
+    fig, ax = plt.subplots(figsize=(8, 6.5), dpi=150)
+    fig.patch.set_facecolor("white")
+    bars = ax.barh(data["UserName"], pct, height=0.6, color=colors, zorder=2)
+    for bar, value in zip(bars, pct):
+        ax.annotate(f"{value:.2f}%", (value, bar.get_y() + bar.get_height() / 2),
+                    xytext=(4, 0), textcoords="offset points",
+                    ha="left", va="center", fontsize=8.5, color=text)
+
+    ax.axvline(overall_failure_pct, color=reference, linewidth=1, zorder=3)
+    ax.annotate(f"All attempts: {overall_failure_pct:.2f}%",
+                (overall_failure_pct, len(data) - 0.4), xytext=(4, 0),
+                textcoords="offset points", ha="left", va="bottom",
+                fontsize=8.5, color=muted)
+
+    ax.set_title(f"Top {len(data)} usernames by login failure rate", loc="left",
+                 fontsize=12, color=text, pad=14)
+    ax.set_xlim(0, 112)
+    ax.xaxis.set_major_formatter(
+        matplotlib.ticker.FuncFormatter(lambda v, _: f"{v:.0f}%"))
+    ax.grid(axis="x", color=grid, linewidth=1, zorder=0)
+    for side in ["top", "right", "bottom"]:
+        ax.spines[side].set_visible(False)
+    ax.spines["left"].set_color(grid)
+    ax.tick_params(colors=muted, length=0)
+    ax.tick_params(axis="y", labelcolor=text)
+
+    handles = [
+        matplotlib.patches.Patch(color=employee_color, label="In employee file"),
+        matplotlib.patches.Patch(color=other_color, label="Not in employee file"),
+    ]
+    ax.legend(handles=handles, loc="lower right", frameon=False,
+              fontsize=8.5, labelcolor=text)
+
+    fig.tight_layout()
+    fig.savefig(FAILURE_RATE_CHART, facecolor="white")
+    plt.close(fig)
+
+
 # ---------------------------------------------------------------------------
 # Report
 # ---------------------------------------------------------------------------
@@ -188,7 +270,7 @@ def fmt_date(value):
     return "(blank)" if pd.isna(value) else value.strftime("%Y-%m-%d")
 
 
-def write_facts(logins, employees, basics, emp):
+def write_facts(logins, employees, basics, emp, fail):
     flagged = employees[employees["Flag_DateQualityIssue"]].sort_values("UserName")
     lines = [
         "# FACTS",
@@ -262,6 +344,27 @@ def write_facts(logins, employees, basics, emp):
         f"(all failed attempts minus {basics['failed_attempts'] - emp['failed_total']:,} "
         "by usernames not in the employee file)",
     ]
+    lines += [
+        "",
+        f"### Top {len(fail['top'])} usernames by failure rate",
+        "",
+        f"- Usernames in the login log (employees and non-employees): {fail['usernames']:,}",
+        "- Failure rate = failed attempts / total attempts for that username",
+        "- Sorted by failure rate, highest first; ties broken by UserName",
+        "",
+        "| Rank | UserName | In employee file | Total attempts | Failed attempts | Failure rate |",
+        "|---:|---|---|---:|---:|---:|",
+    ]
+    for rank, row in enumerate(fail["top"].itertuples(index=False), start=1):
+        lines.append(
+            f"| {rank} | {row.UserName} | {'Yes' if row.InEmployeeFile else 'No'} | "
+            f"{row.TotalAttempts:,} | {row.FailedAttempts:,} | {row.FailureRate * 100:.2f}% |"
+        )
+    lines += [
+        "",
+        f"![Top {len(fail['top'])} usernames by login failure rate]"
+        f"({FAILURE_RATE_CHART.relative_to(FACTS_FILE.parent).as_posix()})",
+    ]
     FACTS_FILE.write_text("\n".join(lines) + "\n")
 
 
@@ -271,7 +374,9 @@ def main():
     basics = basic_questions(logins, employees)
     chart_logins_by_weekday(basics["by_weekday"])
     emp = employee_login_counts(logins, employees)
-    write_facts(logins, employees, basics, emp)
+    fail = username_failure_rates(logins, employees)
+    chart_top_failure_rates(fail["top"], basics["failure_pct"])
+    write_facts(logins, employees, basics, emp, fail)
     print(f"Wrote {FACTS_FILE.name}")
 
 
