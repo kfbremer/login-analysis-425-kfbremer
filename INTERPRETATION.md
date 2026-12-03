@@ -96,4 +96,8 @@ The agent's take:
 
 ## Part 7 — What we found on our own
 
-[What did you look for? What (if anything) did you find? Do you think it's worth escalating? What's one additional check that would help you decide?]
+For my independent analysis, I wanted to look further into EJeanneau51's unusual login activity on July 4, specifically the timing and frequency of the attempts and whether the timestamps appeared in chronological order.
+
+I found 88 out-of-order timestamps, all associated with this username on July 4. What stood out to me even more was that there were 8,444 failed login attempts from IP addresses associated with North Korea, occurring exactly one second apart for over two hours across 100 different IP addresses. After excluding July 4, the user's overall failure rate dropped from 81.99% to 8.94%, which was actually below the company-wide failure rate.
+
+I believe this finding is worth escalating because the consistency and frequency of the attempts suggest that they were automated rather than normal employee activity. However, since all of the foreign attempts failed, there is no direct evidence that unauthorized access occurred. As an additional test, I would review the company's authentication and security monitoring records to determine whether its automated security controls detected and responded to this unusual activity.
