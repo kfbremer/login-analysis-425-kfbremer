@@ -29,6 +29,14 @@ INACTIVE_AS_OF = pd.Timestamp("2022-12-01")
 INACTIVE_DAYS = 30
 MISSING_ENTRIES_FILE = Path(__file__).parent / "missing_log_entries.csv"
 TOP_N_CANDIDATES = 10
+HOLIDAYS = {
+    "Memorial Day": pd.Timestamp("2022-05-30"),
+    "Independence Day": pd.Timestamp("2022-07-04"),
+    "Labor Day": pd.Timestamp("2022-09-05"),
+    "Thanksgiving": pd.Timestamp("2022-11-24"),
+}
+HOLIDAY_FILE = Path(__file__).parent / "holiday_summary.csv"
+HOLIDAY_CHART = CHART_DIR / "holiday_actual_vs_expected.png"
 WEEKDAY_ORDER = ["Monday", "Tuesday", "Wednesday", "Thursday",
                  "Friday", "Saturday", "Sunday"]
 
@@ -462,6 +470,106 @@ def deletion_candidates(logins, missing):
     }
 
 
+def holiday_activity(logins):
+    """Part 5: actual vs expected login attempts on the four company holidays.
+
+    Expected = average daily attempts on the non-holiday dates in the data
+    that fall on the same weekday as the holiday (e.g. Memorial Day, a
+    Monday, is compared with every non-holiday Monday). Every calendar date
+    in the range is counted; a date with no attempts would count as 0
+    attempts, since that is a true count. (No date in this data has 0.)
+
+    DifferencePct = (Actual - Expected) / Expected * 100
+    Also records who made the attempts, to help explain unusual results.
+
+    Supplemental comparison: the holiday's attempts with its single most
+    active username removed, compared with the SAME expected value. The
+    baseline is not changed (the top username is not removed from it).
+    """
+    all_dates = pd.date_range(logins["Date"].min(), logins["Date"].max(), freq="D")
+    daily = logins.groupby("Date").size().reindex(all_dates, fill_value=0)
+    holiday_dates = pd.DatetimeIndex(list(HOLIDAYS.values()))
+
+    rows = []
+    for name, date in HOLIDAYS.items():
+        baseline = daily[(daily.index.dayofweek == date.dayofweek)
+                         & ~daily.index.isin(holiday_dates)]
+        actual = int(daily.get(date, 0))
+        expected = baseline.mean()
+        on_day = logins[logins["Date"] == date]
+        by_user = on_day["UserName"].value_counts()
+        top_user_attempts = int(by_user.iloc[0]) if len(by_user) else 0
+        actual_excl_top = actual - top_user_attempts
+        rows.append({
+            "Holiday": name,
+            "Date": date,
+            "Weekday": date.day_name(),
+            "ActualAttempts": actual,
+            "ExpectedAttempts": round(expected, 2),
+            "DifferencePct": round((actual - expected) / expected * 100, 2),
+            "Baseline": f"Average of {len(baseline)} non-holiday {date.day_name()}s",
+            "BaselineDays": len(baseline),
+            "BaselineMin": int(baseline.min()),
+            "BaselineMax": int(baseline.max()),
+            "Usernames": int(on_day["UserName"].nunique()),
+            "SuccessfulAttempts": int((on_day["LoginSuccess"] == "Success").sum()),
+            "FailedAttempts": int((on_day["LoginSuccess"] == "Failure").sum()),
+            "TopUserName": by_user.index[0] if len(by_user) else pd.NA,
+            "TopUserAttempts": top_user_attempts,
+            "NonUSAttempts": int((on_day["Country"] != "United States").sum()),
+            "SupplementalActualExcludingTopUser": actual_excl_top,
+            "SupplementalDifferencePctExcludingTopUser":
+                round((actual_excl_top - expected) / expected * 100, 2),
+        })
+    table = pd.DataFrame(rows)
+    table.to_csv(HOLIDAY_FILE, index=False, date_format="%Y-%m-%d")
+    return {"table": table}
+
+
+def chart_holiday_activity(table):
+    """Save a grouped bar chart of actual vs expected attempts per holiday."""
+    CHART_DIR.mkdir(exist_ok=True)
+    text, muted, grid = "#191919", "#666666", "#e5e5e5"
+    actual_color, expected_color = "#257de0", "#f47230"
+
+    labels = [f"{r.Holiday}\n{r.Date:%b} {r.Date.day}" for r in table.itertuples()]
+    x = range(len(table))
+    width = 0.32
+
+    fig, ax = plt.subplots(figsize=(8, 4.8), dpi=150)
+    fig.patch.set_facecolor("white")
+    series = [
+        ("Actual", table["ActualAttempts"], actual_color, -width / 2 - 0.01),
+        ("Expected", table["ExpectedAttempts"], expected_color, width / 2 + 0.01),
+    ]
+    for label, values, color, offset in series:
+        bars = ax.bar([i + offset for i in x], values, width=width,
+                      color=color, label=label, zorder=2)
+        for bar, value in zip(bars, values):
+            ax.annotate(f"{value:,.0f}", (bar.get_x() + bar.get_width() / 2, value),
+                        xytext=(0, 3), textcoords="offset points",
+                        ha="center", va="bottom", fontsize=8.5, color=text)
+
+    ax.set_title("Login attempts on company holidays: actual vs expected",
+                 loc="left", fontsize=12, color=text, pad=14)
+    ax.set_xticks(list(x))
+    ax.set_xticklabels(labels)
+    ax.yaxis.set_major_formatter(
+        matplotlib.ticker.FuncFormatter(lambda v, _: f"{v/1000:,.0f}K" if v else "0"))
+    ax.set_ylim(0, max(table["ActualAttempts"].max(), table["ExpectedAttempts"].max()) * 1.3)
+    ax.grid(axis="y", color=grid, linewidth=1, zorder=0)
+    for side in ["top", "right", "left"]:
+        ax.spines[side].set_visible(False)
+    ax.spines["bottom"].set_color(grid)
+    ax.tick_params(colors=muted, length=0)
+    ax.tick_params(axis="x", labelcolor=text)
+    ax.legend(loc="upper right", frameon=False, fontsize=9, labelcolor=text)
+
+    fig.tight_layout()
+    fig.savefig(HOLIDAY_CHART, facecolor="white")
+    plt.close(fig)
+
+
 # ---------------------------------------------------------------------------
 # Report
 # ---------------------------------------------------------------------------
@@ -471,7 +579,7 @@ def fmt_date(value):
 
 
 def write_facts(logins, employees, basics, emp, fail, post, inactive, nonemp,
-                missing, suspects):
+                missing, suspects, holidays):
     flagged = employees[employees["Flag_DateQualityIssue"]].sort_values("UserName")
     lines = [
         "# FACTS",
@@ -686,6 +794,59 @@ def write_facts(logins, employees, basics, emp, fail, post, inactive, nonemp,
             f"{suspects['gap_days']} | {row.GapDaysActive} of {suspects['gap_days']} |"
         )
 
+    lines += [
+        "",
+        "## Part 5: Holidays",
+        "",
+        "- Expected = average daily login attempts on non-holiday dates in the data "
+        "that fall on the same weekday as the holiday",
+        "- Difference = (actual - expected) / expected",
+        f"- Full results: [{HOLIDAY_FILE.name}]({HOLIDAY_FILE.name})",
+        "",
+        "| Holiday | Date | Weekday | Actual | Expected | Difference | Baseline | Baseline range |",
+        "|---|---|---|---:|---:|---:|---|---|",
+    ]
+    for row in holidays["table"].itertuples(index=False):
+        lines.append(
+            f"| {row.Holiday} | {fmt_date(row.Date)} | {row.Weekday} | "
+            f"{row.ActualAttempts:,} | {row.ExpectedAttempts:,.2f} | {row.DifferencePct:+.2f}% | "
+            f"{row.Baseline} | {row.BaselineMin:,} to {row.BaselineMax:,} |"
+        )
+    lines += [
+        "",
+        f"![Login attempts on company holidays: actual vs expected]"
+        f"({HOLIDAY_CHART.relative_to(FACTS_FILE.parent).as_posix()})",
+        "",
+        "**Who logged in on each holiday:**",
+        "",
+        "| Holiday | Usernames | Successful | Failed | Top username | Top username attempts | Attempts from outside the US |",
+        "|---|---:|---:|---:|---|---:|---:|",
+    ]
+    for row in holidays["table"].itertuples(index=False):
+        lines.append(
+            f"| {row.Holiday} | {row.Usernames:,} | {row.SuccessfulAttempts:,} | "
+            f"{row.FailedAttempts:,} | {row.TopUserName} | {row.TopUserAttempts:,} | "
+            f"{row.NonUSAttempts:,} |"
+        )
+    lines += [
+        "",
+        "**Supplemental comparison: excluding each holiday's most active username**",
+        "",
+        "- Supplemental only. The main results above are unchanged.",
+        "- Each holiday's single most active username is removed from that holiday's "
+        "actual count. The expected value (baseline) is the same as above and is not "
+        "adjusted.",
+        "",
+        "| Holiday | Username excluded | Attempts excluded | Actual excluding that username | Expected (unchanged) | Difference |",
+        "|---|---|---:|---:|---:|---:|",
+    ]
+    for row in holidays["table"].itertuples(index=False):
+        lines.append(
+            f"| {row.Holiday} | {row.TopUserName} | {row.TopUserAttempts:,} | "
+            f"{row.SupplementalActualExcludingTopUser:,} | {row.ExpectedAttempts:,.2f} | "
+            f"{row.SupplementalDifferencePctExcludingTopUser:+.2f}% |"
+        )
+
     FACTS_FILE.write_text("\n".join(lines) + "\n")
 
 
@@ -702,8 +863,10 @@ def main():
     nonemp = non_employee_logins(logins, employees)
     missing = missing_log_entries(logins)
     suspects = deletion_candidates(logins, missing)
+    holidays = holiday_activity(logins)
+    chart_holiday_activity(holidays["table"])
     write_facts(logins, employees, basics, emp, fail, post, inactive, nonemp,
-                missing, suspects)
+                missing, suspects, holidays)
     print(f"Wrote {FACTS_FILE.name}")
 
 
