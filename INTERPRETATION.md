@@ -10,7 +10,7 @@ The pattern of login attempts makes sense to me since most employees are expecte
 
 ## Part 3 — The failure-rate list
 
-[What did you notice at the very top of the username failure-rate ranking, and why is it suspicious?]
+The first thing that stood out to me was the Admin username, which had a 100% failure rate across 1,277 login attempts and was not listed in the employee file. I found this suspicious because it could indicate that someone was repeatedly trying to gain unauthorized access to the system. EJeanneau51 also stood out to me because their failure rate of 81.99% was significantly higher than the overall failure rate of 19.85%. Although neither finding necessarily confirms unauthorized activity, I think both are worth investigating further.
 
 **Post-termination logins:** [A sentence or two describing what you found.]
 
