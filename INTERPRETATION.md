@@ -39,8 +39,25 @@ Since the company is closed on these four holidays, I expected login activity to
 Memorial Day, Labor Day, and Thanksgiving all met my expectations, with approximately 98% fewer login attempts than usual. Independence Day, however, stood out because it had 5.41% more login attempts than a typical Monday. After excluding EJeanneau51, who accounted for 8,445 of the 8,533 attempts, login activity was 98.91% below the original baseline, making it much more consistent with the other holidays.
 
 The agent's take:
-- Agent's answer: [paste it]
-- Do you agree? [yes/no, and why or why not]
+- Agent's answer: Independence Day (2022-07-04) is the one that doesn't match. It had 8,533 attempts, 5.4% above the Monday baseline, while the other three holidays dropped about 98%. Memorial Day, Labor Day and Thanksgiving had 164–180 attempts each, which fits the expected pattern.
+
+  The cause is almost certainly one account, EJeanneau51. That username made 8,445 of the 8,533 attempts, about 99%. Three details point to a failed-login attack or a malfunctioning script rather than normal work:
+
+  - Failures: 8,458 of the 8,533 attempts failed, and only 75 succeeded.
+  - Location: 8,444 attempts came from outside the US, while the other three holidays had none.
+  - Remaining activity: Without that account, the day had 88 attempts, a drop of about 98.9%. That matches the other holidays.
+
+  So the holiday itself was quiet, and the total was inflated by this account.
+
+  What I would investigate:
+
+  1. The attempts themselves: I'd pull the EJeanneau51 rows and check the timing (a steady rate or bursts), the source IPs and countries (one or many), and whether any attempt succeeded. A few of the 75 successes could belong to this account, which would make it a likely compromise. If the other 75 or so successes were all from other users, that would suggest the attack failed.
+  2. The account's history: I'd check employee_data.csv for this user's hire and termination dates, since an attack on a terminated employee's username looks different from one on a current employee. I'd also look at their normal login locations and volume, and whether the account was active or had failures before or after July 4.
+  3. Wider patterns: I'd check whether other usernames were targeted that day (the log shows 73 distinct names), whether similar bursts happened on non-holiday dates, and whether the source IPs appear elsewhere in the log.
+  4. Follow-up: I'd check whether EJeanneau51 has any activity around the LogEntry gaps from your earlier analysis, so the two findings can be compared.
+
+  One caution on your setup. The "expected" figure is the average of non-holiday Mondays, and the Mondays range from 7,448 to 8,816. That is a reasonable comparison, but the holiday drop is so large that the choice of baseline doesn't change the conclusion.
+- Do you agree? I agree with the agent's overall reasoning, especially because removing just one username made Independence Day's login activity much more consistent with the other three holidays. I also think it is interesting that EJeanneau51 was already flagged in my earlier analysis for having an unusually high failure rate and being inactive for 45 days. I would want to look more closely at the account's IP addresses, login locations, and whether any of its attempts on July 4 were successful before concluding that the account was compromised.
 
 ## Part 6 — Travel distance
 
