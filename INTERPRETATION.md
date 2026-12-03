@@ -70,7 +70,26 @@ After reviewing the preliminary results, I decided to include an additional scre
 The additional threshold resulted in 12 flagged pairs, all belonging to MPiddlesden66, with logins alternating between California and Illinois. Seven pairs involved successful logins on both ends, while five included one failed attempt. None occurred on the same calendar day because all 12 pairs crossed midnight. While this pattern could be explained by a VPN or legitimate travel, I think the frequency of these location changes is worth investigating further.
 
 The agent's take:
-- Agent's answer: [paste it]
+- Agent's answer: All 12 flagged pairs are the same user, MPiddlesden66, moving between California and Illinois. That is the most important thing in the file, and it changes how I'd read each pair.
+
+  What separates "investigate" from "explainable"
+
+  - Distance versus location error: IP geolocation is off by tens of miles, not 1,760. Imprecise location data can't explain any of these pairs, so each one is either real movement, a VPN or proxy, or two people.
+  - Feasibility: The implied speeds are 156–219 mph over 8–11.5 hours, which is possible by air but not by car. They are never impossible, and none is simultaneous.
+  - Repetition and clustering: One round trip is a business trip. Crossings on consecutive days are not.
+  - IP history: The same IPs recurring across months suggest fixed or known locations. A brand-new IP, especially a failed login, deserves more scrutiny.
+  - Outcome at the new location: A failure followed by a success from the same IP is a typo. A failure with no success afterward is a possible password-guessing attempt.
+  - Same-day flips: In this file, every change of location happens overnight, between a login at 20:25–23:46 and one at 07:49–08:05 the next morning. There are no same-day flips, which fits one person actually moving rather than two people sharing credentials.
+
+  Three calls
+
+  1. Jun 13 → Jun 14 (CA → IL, entries 5300683 → 5301005): explainable. Both logins succeeded, the gap was 8.6 hours (204 mph, so feasible by air), and the return flagged on Jun 16 → 17 completes a three-day round trip. I'd close it out with a quick check against travel or expense records.
+  2. Nov 1 → Nov 2 (CA → IL, entries 6160221 → 6160686): probably explainable, but I'd check one thing first. The Illinois login failed, which is the only unusual part. Both IPs (68.6.118.120 and 73.246.117.19) appear in earlier flagged pairs, so they look like known locations rather than a new source. I'd pull the user's next few logins from 73.246.117.19 to confirm a success follows the failure. If none does, I'd upgrade this one.
+  3. Nov 16 → Nov 17 (CA → IL, entries 6256557 → 6256958): investigate. This is the third cross-country flip in four days: CA → IL on Nov 14–15, IL → CA on Nov 15–16, then CA → IL again. Nightly cross-country trips could be booked flights, but they are not a plausible work pattern. This pair also uses an Illinois IP (216.171.10.132) that appears nowhere else in the file, with coordinates about 7 miles from the user's usual Illinois logins. I'd compare it with HR and travel records for those dates, check whether the IP belongs to a consumer ISP or a hosting or VPN provider, and ask the user directly.
+
+  Across all 12 pairs, the Illinois side uses seven different IPs and the California side uses six. That is more than one fixed home or office would produce, so I'd run the IP ownership lookup on the whole set, not just the Nov 16–17 pair.
+
+  Finally, the screening only shows pairs that met your threshold. A move with a longer gap, such as CA on Sep 9 and IL on Sep 20, wouldn't appear, so the true number of crossings is probably higher.
 - Do you agree? [yes/no, and why or why not]
 
 ## Part 7 — What we found on our own
