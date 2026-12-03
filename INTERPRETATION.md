@@ -22,7 +22,7 @@ The first thing that stood out to me was the Admin username, which had a 100% fa
 
 Your candidate and one-sentence reasoning:
 
-[Your answer and reasoning.]
+I identified Alena Bovaird (ABovaird72) as the most likely candidate for further investigation because she was the only employee who successfully logged in before the first recorded gap on all 13 dates with missing records, although this alone does not prove she was responsible for deleting them.
 
 The agent's take:
 - Agent's answer: [paste it]
