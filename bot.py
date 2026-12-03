@@ -21,6 +21,7 @@ EMPLOYEE_FILE = DATA_DIR / "employee_data.csv"
 FACTS_FILE = Path(__file__).parent / "FACTS.md"
 CHART_DIR = Path(__file__).parent / "charts"
 WEEKDAY_CHART = CHART_DIR / "logins_by_weekday.png"
+EMPLOYEE_LOGINS_FILE = Path(__file__).parent / "employee_logins.csv"
 WEEKDAY_ORDER = ["Monday", "Tuesday", "Wednesday", "Thursday",
                  "Friday", "Saturday", "Sunday"]
 
@@ -137,6 +138,48 @@ def chart_logins_by_weekday(by_weekday):
     plt.close(fig)
 
 
+def employee_login_counts(logins, employees):
+    """Part 3: successful and failed login totals for every employee.
+
+    Left join: every employee in employee_data.csv gets one row, whether or
+    not they appear in the login log. Usernames that are not employees
+    (e.g. "Admin") are not included.
+
+    An employee with no attempts gets 0 in the two count columns, because
+    counting zero matching rows gives a true count of 0. The 0 fill applies
+    only to these two count columns; no other missing value is filled.
+    """
+    counts = (
+        logins.groupby(["UserName", "LoginSuccess"]).size()
+        .unstack(fill_value=0)
+        .reindex(columns=["Success", "Failure"], fill_value=0)
+        .rename(columns={"Success": "SuccessfulLogins", "Failure": "FailedLogins"})
+        .reset_index()
+    )
+    table = employees[["UserName", "FirstName", "LastName"]].merge(
+        counts, on="UserName", how="left", validate="one_to_one"
+    )
+    no_logins = table["SuccessfulLogins"].isna() & table["FailedLogins"].isna()
+    count_cols = ["SuccessfulLogins", "FailedLogins"]
+    table[count_cols] = table[count_cols].fillna(0).astype("int64")
+
+    table["EmployeeName"] = table["FirstName"] + " " + table["LastName"]
+    table = table[["UserName", "EmployeeName", "SuccessfulLogins", "FailedLogins"]]
+    table = table.sort_values(
+        ["SuccessfulLogins", "UserName"], ascending=[False, True],
+        kind="mergesort", ignore_index=True,
+    )
+    table.to_csv(EMPLOYEE_LOGINS_FILE, index=False)
+
+    return {
+        "rows": len(table),
+        "employees_with_logins": int((~no_logins).sum()),
+        "employees_no_logins": int(no_logins.sum()),
+        "successful_total": int(table["SuccessfulLogins"].sum()),
+        "failed_total": int(table["FailedLogins"].sum()),
+    }
+
+
 # ---------------------------------------------------------------------------
 # Report
 # ---------------------------------------------------------------------------
@@ -145,7 +188,7 @@ def fmt_date(value):
     return "(blank)" if pd.isna(value) else value.strftime("%Y-%m-%d")
 
 
-def write_facts(logins, employees, basics):
+def write_facts(logins, employees, basics, emp):
     flagged = employees[employees["Flag_DateQualityIssue"]].sort_values("UserName")
     lines = [
         "# FACTS",
@@ -203,6 +246,22 @@ def write_facts(logins, employees, basics):
         f"- Employees with at least one attempt: {basics['employees_with_logins']:,}",
         f"- Calculation: {basics['employee_attempts']:,} / {basics['employee_active_days']:,}",
     ]
+    lines += [
+        "",
+        "## Part 3: Employee Analysis",
+        "",
+        "### Logins per employee",
+        "",
+        f"- Saved to `{EMPLOYEE_LOGINS_FILE.name}` "
+        "(left join: every employee, sorted by SuccessfulLogins descending)",
+        f"- **Row count: {emp['rows']:,}**",
+        f"- Employees with at least one attempt: {emp['employees_with_logins']:,}",
+        f"- Employees with no attempts (shown as 0): {emp['employees_no_logins']:,}",
+        f"- Successful logins across all employees: {emp['successful_total']:,}",
+        f"- Failed logins across all employees: {emp['failed_total']:,} "
+        f"(all failed attempts minus {basics['failed_attempts'] - emp['failed_total']:,} "
+        "by usernames not in the employee file)",
+    ]
     FACTS_FILE.write_text("\n".join(lines) + "\n")
 
 
@@ -211,7 +270,8 @@ def main():
     employees = flag_employee_date_issues(load_employees())
     basics = basic_questions(logins, employees)
     chart_logins_by_weekday(basics["by_weekday"])
-    write_facts(logins, employees, basics)
+    emp = employee_login_counts(logins, employees)
+    write_facts(logins, employees, basics, emp)
     print(f"Wrote {FACTS_FILE.name}")
 
 
