@@ -6,7 +6,7 @@ This file is entirely yours — `bot.py` never reads or writes it. `FACTS.md`, t
 
 ## Part 2 — Logins by day of week
 
-[Does the day-of-week pattern make sense? Does the chart make anything easier to see than the numbers alone?]
+The pattern of login attempts makes sense to me since most employees are expected to work Monday through Friday rather than on the weekends. I found the chart helpful because it made it much easier to visualize how significantly login activity dropped on Saturday and Sunday compared to the rest of the week. Overall, the pattern seems reasonable for a typical workweek.
 
 ## Part 3 — The failure-rate list
 
