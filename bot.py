@@ -13,6 +13,7 @@ from pathlib import Path
 import matplotlib
 matplotlib.use("Agg")  # draw charts to files, no screen needed
 import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
 
 DATA_DIR = Path(__file__).parent / "data"
@@ -37,6 +38,15 @@ HOLIDAYS = {
 }
 HOLIDAY_FILE = Path(__file__).parent / "holiday_summary.csv"
 HOLIDAY_CHART = CHART_DIR / "holiday_actual_vs_expected.png"
+DISTANCE_FLAGS_FILE = Path(__file__).parent / "distance_flags.csv"
+DISTANCE_CHART = CHART_DIR / "travel_distance_vs_time.png"
+MIN_FLAG_MILES = 100
+MAX_PLAUSIBLE_MPH = 500
+EARTH_RADIUS_MILES = 3958.8
+LONG_DISTANCE_MILES = 1000
+LONG_DISTANCE_MAX_HOURS = 12
+IMPOSSIBLE_LABEL = "Potentially impossible travel"
+UNUSUAL_LABEL = "Unusual long-distance travel"
 WEEKDAY_ORDER = ["Monday", "Tuesday", "Wednesday", "Thursday",
                  "Friday", "Saturday", "Sunday"]
 
@@ -570,6 +580,190 @@ def chart_holiday_activity(table):
     plt.close(fig)
 
 
+def haversine_miles(lat1, lon1, lat2, lon2):
+    """Great-circle distance in miles between two latitude/longitude points."""
+    lat1, lon1, lat2, lon2 = (np.radians(v) for v in (lat1, lon1, lat2, lon2))
+    a = (np.sin((lat2 - lat1) / 2) ** 2
+         + np.cos(lat1) * np.cos(lat2) * np.sin((lon2 - lon1) / 2) ** 2)
+    return 2 * EARTH_RADIUS_MILES * np.arcsin(np.sqrt(a))
+
+
+def travel_distance_flags(logins):
+    """Part 6: consecutive U.S. logins by the same username that imply
+    unreasonable travel.
+
+    - Only attempts with Country == "United States" are used. Each username's
+      U.S. attempts are put in time order (ties broken by LogEntry), and each
+      attempt is paired with that username's previous U.S. attempt.
+    - Distance: Haversine formula on the recorded latitude/longitude.
+    - Speed: miles / elapsed hours. When elapsed time is 0 (simultaneous),
+      speed is undefined and left null, not set to 0 or infinity.
+    - Primary screen, "Potentially impossible travel": distance >= 100 miles
+      AND (speed > 500 mph OR simultaneous).
+    - Supplemental screen, "Unusual long-distance travel": distance >= 1,000
+      miles AND elapsed time <= 12 hours. This travel may be physically
+      possible; it is flagged because repeated long jumps may be worth a look.
+    - A pair can meet both screens; ScreeningCriterion lists every screen met.
+    - If either attempt is missing a coordinate, distance stays null and the
+      pair is not flagged; such pairs are counted and reported.
+    """
+    us = (
+        logins[logins["Country"] == "United States"]
+        .sort_values(["UserName", "Timestamp", "LogEntry"], kind="mergesort",
+                     ignore_index=True)
+    )
+    prev = us.groupby("UserName").shift(1)
+    has_prev = prev["LogEntry"].notna()
+    cur, prev = us[has_prev], prev[has_prev]
+
+    pairs = pd.DataFrame({
+        "UserName": cur["UserName"],
+        "LogEntry1": prev["LogEntry"].astype("int64"),
+        "LogEntry2": cur["LogEntry"],
+        "DateTime1": prev["Timestamp"],
+        "DateTime2": cur["Timestamp"],
+        "State1": prev["State"],
+        "State2": cur["State"],
+        "Latitude1": prev["Latitude"],
+        "Longitude1": prev["Longitude"],
+        "Latitude2": cur["Latitude"],
+        "Longitude2": cur["Longitude"],
+        "IPAddress1": prev["IPAddress"],
+        "IPAddress2": cur["IPAddress"],
+        "LoginSuccess1": prev["LoginSuccess"],
+        "LoginSuccess2": cur["LoginSuccess"],
+    })
+    pairs["DistanceMiles"] = haversine_miles(
+        pairs["Latitude1"], pairs["Longitude1"], pairs["Latitude2"], pairs["Longitude2"])
+    elapsed = pairs["DateTime2"] - pairs["DateTime1"]
+    pairs["ElapsedTime"] = elapsed.astype(str)
+    pairs["ElapsedHours"] = elapsed.dt.total_seconds() / 3600
+    pairs["Simultaneous"] = pairs["ElapsedHours"] == 0
+    pairs["ImpliedMPH"] = (pairs["DistanceMiles"] / pairs["ElapsedHours"]).where(
+        ~pairs["Simultaneous"])
+
+    far = pairs["DistanceMiles"] >= MIN_FLAG_MILES
+    pairs["Impossible"] = far & ((pairs["ImpliedMPH"] > MAX_PLAUSIBLE_MPH)
+                                 | pairs["Simultaneous"])
+    pairs["Unusual"] = ((pairs["DistanceMiles"] >= LONG_DISTANCE_MILES)
+                        & (pairs["ElapsedHours"] <= LONG_DISTANCE_MAX_HOURS))
+    pairs["Flagged"] = pairs["Impossible"] | pairs["Unusual"]
+    pairs["ScreeningCriterion"] = np.select(
+        [pairs["Impossible"] & pairs["Unusual"], pairs["Impossible"], pairs["Unusual"]],
+        [f"{IMPOSSIBLE_LABEL}; {UNUSUAL_LABEL}", IMPOSSIBLE_LABEL, UNUSUAL_LABEL],
+        default="",
+    )
+    flags = pairs[pairs["Flagged"]].sort_values(
+        ["UserName", "LogEntry1"], ignore_index=True)
+    columns = ["UserName", "ScreeningCriterion"] + [
+        c for c in flags.columns
+        if c not in ("UserName", "ScreeningCriterion", "Impossible", "Unusual", "Flagged")]
+    out = flags[columns].round({"DistanceMiles": 1, "ElapsedHours": 4, "ImpliedMPH": 1})
+    out.to_csv(DISTANCE_FLAGS_FILE, index=False, date_format="%Y-%m-%d %H:%M:%S")
+
+    unusual = flags[flags["Unusual"]]
+    unusual_by_user = (
+        unusual.groupby("UserName")
+        .agg(Pairs=("LogEntry1", "size"),
+             Route=("State1", lambda s: " / ".join(sorted(
+                 set(s) | set(unusual.loc[s.index, "State2"])))),
+             MinMiles=("DistanceMiles", "min"), MaxMiles=("DistanceMiles", "max"),
+             MinHours=("ElapsedHours", "min"), MaxHours=("ElapsedHours", "max"),
+             SameDay=("DateTime1", lambda s: int(
+                 (s.dt.date == unusual.loc[s.index, "DateTime2"].dt.date).sum())))
+        .reset_index()
+        .sort_values(["Pairs", "UserName"], ascending=[False, True], ignore_index=True)
+    )
+
+    def same_day(frame):
+        return int((frame["DateTime1"].dt.date == frame["DateTime2"].dt.date).sum())
+
+    far_pairs = pairs[far]
+    return {
+        "us_attempts": len(us),
+        "pairs": len(pairs),
+        "missing_coordinates": int(pairs["DistanceMiles"].isna().sum()),
+        "simultaneous_pairs": int(pairs["Simultaneous"].sum()),
+        "simultaneous_far": int((pairs["Simultaneous"] & far).sum()),
+        "far_pairs": far_pairs,
+        "flags": flags,
+        "flagged_same_day": same_day(flags),
+        "impossible": int(flags["Impossible"].sum()),
+        "impossible_same_day": same_day(flags[flags["Impossible"]]),
+        "unusual": int(flags["Unusual"].sum()),
+        "unusual_same_day": same_day(unusual),
+        "both": int((flags["Impossible"] & flags["Unusual"]).sum()),
+        "unusual_by_user": unusual_by_user,
+        "max_far_mph": far_pairs["ImpliedMPH"].max(),
+    }
+
+
+def chart_travel_distance(far_pairs):
+    """Save a scatter plot of elapsed time vs distance for pairs 100+ miles apart.
+
+    Gray: not flagged (context). Orange: unusual long-distance travel
+    (1,000+ miles within 12 hours). Red-violet diamonds: potentially
+    impossible travel (over 500 mph). The blue line marks 500 mph; the
+    light orange shaded area marks the 1,000 miles / 12 hours screen.
+    Simultaneous pairs (0 hours) cannot be placed on a log axis; their
+    count is given in FACTS.md.
+    """
+    CHART_DIR.mkdir(exist_ok=True)
+    text, muted, grid = "#191919", "#666666", "#e5e5e5"
+    context_color, unusual_color, impossible_color = "#a6a6a6", "#f47230", "#c2185b"
+    line_color, region_color = "#257de0", "#f47230"
+
+    timed = far_pairs[far_pairs["ElapsedHours"] > 0]
+    plain = timed[~timed["Flagged"]]
+    unusual_only = timed[timed["Unusual"] & ~timed["Impossible"]]
+    impossible = timed[timed["Impossible"]]
+
+    fig, ax = plt.subplots(figsize=(8, 5), dpi=150)
+    fig.patch.set_facecolor("white")
+    hours = np.logspace(-1, np.log10(max(timed["ElapsedHours"].max(), 1) * 1.5), 200)
+    y_top = max(far_pairs["DistanceMiles"].max(), LONG_DISTANCE_MILES) * 1.15
+
+    ax.fill_between([hours.min(), LONG_DISTANCE_MAX_HOURS], LONG_DISTANCE_MILES, y_top,
+                    color=region_color, alpha=0.08, linewidth=0, zorder=1,
+                    label=f"{LONG_DISTANCE_MILES:,}+ miles within "
+                          f"{LONG_DISTANCE_MAX_HOURS} hours (screen area)")
+    ax.scatter(plain["ElapsedHours"], plain["DistanceMiles"], s=14,
+               color=context_color, alpha=0.6, linewidths=0, zorder=2,
+               label=f"Not flagged, {MIN_FLAG_MILES}+ miles apart ({len(plain):,})")
+    ax.scatter(unusual_only["ElapsedHours"], unusual_only["DistanceMiles"], s=30,
+               color=unusual_color, edgecolors="white", linewidths=1, zorder=3,
+               label=f"{UNUSUAL_LABEL} ({len(unusual_only):,})")
+    ax.scatter(impossible["ElapsedHours"], impossible["DistanceMiles"], s=40,
+               marker="D", color=impossible_color, edgecolors="white", linewidths=1,
+               zorder=4, label=f"{IMPOSSIBLE_LABEL} ({len(impossible):,})")
+    ax.plot(hours, MAX_PLAUSIBLE_MPH * hours, color=line_color, linewidth=1.5,
+            zorder=5, label=f"{MAX_PLAUSIBLE_MPH} mph threshold")
+
+    ax.set_xscale("log")
+    ax.set_xlim(hours.min(), hours.max())
+    ax.set_ylim(0, y_top)
+    ax.xaxis.set_major_formatter(
+        matplotlib.ticker.FuncFormatter(lambda v, _: f"{v:g}"))
+    ax.yaxis.set_major_formatter(
+        matplotlib.ticker.FuncFormatter(lambda v, _: f"{v:,.0f}"))
+    ax.set_xlabel("Elapsed time between consecutive U.S. logins (hours, log scale)",
+                  color=muted, fontsize=9)
+    ax.set_ylabel("Distance (miles)", color=muted, fontsize=9)
+    ax.set_title("Travel distance vs elapsed time, consecutive U.S. logins",
+                 loc="left", fontsize=12, color=text, pad=14)
+    ax.grid(color=grid, linewidth=1, zorder=0)
+    for side in ["top", "right"]:
+        ax.spines[side].set_visible(False)
+    for side in ["left", "bottom"]:
+        ax.spines[side].set_color(grid)
+    ax.tick_params(colors=muted, length=0)
+    ax.legend(loc="center right", frameon=False, fontsize=8, labelcolor=text)
+
+    fig.tight_layout()
+    fig.savefig(DISTANCE_CHART, facecolor="white")
+    plt.close(fig)
+
+
 # ---------------------------------------------------------------------------
 # Report
 # ---------------------------------------------------------------------------
@@ -579,7 +773,7 @@ def fmt_date(value):
 
 
 def write_facts(logins, employees, basics, emp, fail, post, inactive, nonemp,
-                missing, suspects, holidays):
+                missing, suspects, holidays, travel):
     flagged = employees[employees["Flag_DateQualityIssue"]].sort_values("UserName")
     lines = [
         "# FACTS",
@@ -847,6 +1041,51 @@ def write_facts(logins, employees, basics, emp, fail, post, inactive, nonemp,
             f"{row.SupplementalDifferencePctExcludingTopUser:+.2f}% |"
         )
 
+    lines += [
+        "",
+        "## Part 6: Travel Distance",
+        "",
+        f"- U.S. login attempts analyzed: {travel['us_attempts']:,}",
+        f"- Consecutive U.S. login pairs (same username, in time order): {travel['pairs']:,}",
+        f"- Distance: Haversine formula on recorded latitude/longitude "
+        "(approximate, IP-based locations)",
+        f"- Pairs skipped for missing coordinates: {travel['missing_coordinates']:,}",
+        f"- Simultaneous pairs (0 seconds apart): {travel['simultaneous_pairs']:,}; "
+        f"of those, {MIN_FLAG_MILES}+ miles apart: {travel['simultaneous_far']:,}",
+        f"- Pairs {MIN_FLAG_MILES}+ miles apart (any speed): {len(travel['far_pairs']):,}; "
+        f"fastest implied speed among them: {travel['max_far_mph']:,.1f} mph",
+        f"- Full list: [{DISTANCE_FLAGS_FILE.name}]({DISTANCE_FLAGS_FILE.name}) "
+        "(the ScreeningCriterion column shows which screen each pair meets)",
+        "",
+        "| Screen | Rule | Flagged pairs | On the same day |",
+        "|---|---|---:|---:|",
+        f"| {IMPOSSIBLE_LABEL} (primary) | {MIN_FLAG_MILES}+ miles apart and over "
+        f"{MAX_PLAUSIBLE_MPH} mph, or {MIN_FLAG_MILES}+ miles apart with 0 seconds elapsed | "
+        f"{travel['impossible']:,} | {travel['impossible_same_day']:,} |",
+        f"| {UNUSUAL_LABEL} (supplemental) | {LONG_DISTANCE_MILES:,}+ miles apart within "
+        f"{LONG_DISTANCE_MAX_HOURS} hours; may be physically possible | "
+        f"{travel['unusual']:,} | {travel['unusual_same_day']:,} |",
+        f"| **Total flagged pairs** (a pair meeting both screens counts once; "
+        f"pairs meeting both: {travel['both']:,}) | | **{len(travel['flags']):,}** | "
+        f"**{travel['flagged_same_day']:,}** |",
+        "",
+        f"**{UNUSUAL_LABEL} by username:**",
+        "",
+        "| UserName | Pairs | States | Distance (miles) | Elapsed (hours) | On the same day |",
+        "|---|---:|---|---|---|---:|",
+    ]
+    for row in travel["unusual_by_user"].itertuples(index=False):
+        lines.append(
+            f"| {row.UserName} | {row.Pairs:,} | {row.Route} | "
+            f"{row.MinMiles:,.0f} to {row.MaxMiles:,.0f} | "
+            f"{row.MinHours:.1f} to {row.MaxHours:.1f} | {row.SameDay:,} |"
+        )
+    lines += [
+        "",
+        f"![Travel distance vs elapsed time, consecutive U.S. logins]"
+        f"({DISTANCE_CHART.relative_to(FACTS_FILE.parent).as_posix()})",
+    ]
+
     FACTS_FILE.write_text("\n".join(lines) + "\n")
 
 
@@ -865,8 +1104,10 @@ def main():
     suspects = deletion_candidates(logins, missing)
     holidays = holiday_activity(logins)
     chart_holiday_activity(holidays["table"])
+    travel = travel_distance_flags(logins)
+    chart_travel_distance(travel["far_pairs"])
     write_facts(logins, employees, basics, emp, fail, post, inactive, nonemp,
-                missing, suspects, holidays)
+                missing, suspects, holidays, travel)
     print(f"Wrote {FACTS_FILE.name}")
 
 
