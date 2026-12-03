@@ -12,11 +12,11 @@ The pattern of login attempts makes sense to me since most employees are expecte
 
 The first thing that stood out to me was the Admin username, which had a 100% failure rate across 1,277 login attempts and was not listed in the employee file. I found this suspicious because it could indicate that someone was repeatedly trying to gain unauthorized access to the system. EJeanneau51 also stood out to me because their failure rate of 81.99% was significantly higher than the overall failure rate of 19.85%. Although neither finding necessarily confirms unauthorized activity, I think both are worth investigating further.
 
-**Post-termination logins:** [A sentence or two describing what you found.]
+**Post-termination logins:** I found 4,595 login attempts across five employees after their recorded termination dates, with 3,413 of those attempts being successful. One employee in particular stood out to me because their termination date was in 2013, yet they still had thousands of login attempts in 2022.
 
-**Inactive accounts (30+ days, not terminated):** [A sentence or two describing what you found.]
+**Inactive accounts (30+ days, not terminated):** Two current employees had not logged in for at least 30 days as of December 1, 2022. AFilon70 had been inactive for 107 days, while EJeanneau51 had been inactive for 45 days and was also identified earlier as having an unusually high failure rate.
 
-**Non-employee logins:** [A sentence or two describing what you found.]
+**Non-employee logins:** There were 1,277 login attempts that did not match an employee in the employee file, all of which came from the Admin username and were unsuccessful. These attempts originated from 42 recorded countries, with China, Canada, and Germany accounting for the highest numbers of failed attempts.
 
 ## Part 4 — Who deleted the records
 
