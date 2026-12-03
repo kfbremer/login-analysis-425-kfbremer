@@ -47,6 +47,9 @@ LONG_DISTANCE_MILES = 1000
 LONG_DISTANCE_MAX_HOURS = 12
 IMPOSSIBLE_LABEL = "Potentially impossible travel"
 UNUSUAL_LABEL = "Unusual long-distance travel"
+FOCUS_USER = "EJeanneau51"
+FOCUS_DATE = pd.Timestamp("2022-07-04")
+BURST_CHART = CHART_DIR / "ejeanneau51_july4_by_hour.png"
 WEEKDAY_ORDER = ["Monday", "Tuesday", "Wednesday", "Thursday",
                  "Friday", "Saturday", "Sunday"]
 
@@ -764,6 +767,175 @@ def chart_travel_distance(far_pairs):
     plt.close(fig)
 
 
+def out_of_order_timestamps(logins):
+    """Part 7: rows whose timestamp is earlier than the row before them.
+
+    LogEntry is assigned in order, so when rows are sorted by LogEntry the
+    timestamps should never go backwards. Each backwards step is reported
+    with who owns the row, the row just before it, the date, country, and
+    IP address, so any concentration is visible.
+
+    Out-of-order rows can come from delayed or batched logging, clock
+    differences, or other system issues; they are not by themselves
+    evidence of intentional tampering.
+    """
+    ordered = logins.sort_values("LogEntry", ignore_index=True)
+    step_back = ordered["Timestamp"].diff() < pd.Timedelta(0)
+    rows = ordered[step_back]
+    before = ordered.loc[rows.index - 1]
+    minutes_back = (before["Timestamp"].to_numpy() - rows["Timestamp"].to_numpy()) / np.timedelta64(1, "m")
+    return {
+        "rows": len(rows),
+        "by_user": rows["UserName"].value_counts(),
+        "by_date": rows["Date"].dt.strftime("%Y-%m-%d").value_counts().sort_index(),
+        "by_country": rows["Country"].value_counts(),
+        "unique_ips": rows["IPAddress"].nunique(),
+        "ip_prefixes": rows["IPAddress"].str.rsplit(".", n=1).str[0].value_counts(),
+        "before_by_same_user": int((before["UserName"].to_numpy()
+                                    == rows["UserName"].to_numpy()).sum()),
+        "before_by_other_user": int((before["UserName"].to_numpy()
+                                     != rows["UserName"].to_numpy()).sum()),
+        "minutes_back_min": float(minutes_back.min()) if len(rows) else np.nan,
+        "minutes_back_median": float(np.median(minutes_back)) if len(rows) else np.nan,
+        "minutes_back_max": float(minutes_back.max()) if len(rows) else np.nan,
+    }
+
+
+def focus_user_burst(logins):
+    """Part 7: signs of automated login attempts by EJeanneau51 on 2022-07-04.
+
+    Looks at the gaps between consecutive attempts, attempts per minute,
+    source IP addresses, success vs failure, how the day's LogEntry IDs line
+    up with time, and whether anything similar happened on other dates.
+
+    These are signs consistent with automated attempts. They do not by
+    themselves confirm unauthorized access.
+    """
+    user = logins[logins["UserName"] == FOCUS_USER]
+    day = user[user["Date"] == FOCUS_DATE].sort_values(["Timestamp", "LogEntry"])
+    other_days = user[user["Date"] != FOCUS_DATE]
+    foreign = day[day["Country"] != "United States"]
+
+    gaps = foreign["Timestamp"].diff().dt.total_seconds().dropna()
+    per_minute = foreign.set_index("Timestamp").resample("1min").size()
+    per_ip = foreign["IPAddress"].value_counts()
+
+    whole_day = logins[logins["Date"] == FOCUS_DATE]
+    others_that_day = whole_day[whole_day["UserName"] != FOCUS_USER]
+
+    user_days = logins.groupby(["UserName", "Date"]).size()
+    not_focus = user_days.drop((FOCUS_USER, FOCUS_DATE))
+    ordered = logins.sort_values(["UserName", "Timestamp", "LogEntry"])
+    fast = ordered.groupby("UserName")["Timestamp"].diff().dt.total_seconds() <= 1
+    fast_outside = fast & ~((ordered["UserName"] == FOCUS_USER)
+                            & (ordered["Date"] == FOCUS_DATE))
+
+    typical_hourly = (other_days["Timestamp"].dt.hour.value_counts()
+                      .reindex(range(24), fill_value=0) / other_days["Date"].nunique())
+    day_hourly = day["Timestamp"].dt.hour.value_counts().reindex(range(24), fill_value=0)
+
+    return {
+        "day_attempts": len(day),
+        "day_success": int((day["LoginSuccess"] == "Success").sum()),
+        "day_failure": int((day["LoginSuccess"] == "Failure").sum()),
+        "by_country": day.groupby(["Country", "LoginSuccess"]).size(),
+        "us_rows": day[day["Country"] == "United States"],
+        "foreign_attempts": len(foreign),
+        "foreign_first": foreign["Timestamp"].min(),
+        "foreign_last": foreign["Timestamp"].max(),
+        "foreign_distinct_seconds": foreign["Timestamp"].nunique(),
+        "gap_1s_share": float((gaps == 1).mean() * 100),
+        "gap_median": float(gaps.median()),
+        "gap_max": float(gaps.max()),
+        "per_minute_max": int(per_minute.max()),
+        "per_minute_median": float(per_minute[per_minute > 0].median()),
+        "first_minute": per_minute.index[0],
+        "first_minute_attempts": int(per_minute.iloc[0]),
+        "last_minute": per_minute.index[-1],
+        "last_minute_attempts": int(per_minute.iloc[-1]),
+        "foreign_ips": len(per_ip),
+        "foreign_ip_prefixes": foreign["IPAddress"].str.rsplit(".", n=1).str[0].value_counts(),
+        "per_ip_min": int(per_ip.min()),
+        "per_ip_median": float(per_ip.median()),
+        "per_ip_max": int(per_ip.max()),
+        "foreign_ips_used_by_others": int(
+            (logins["IPAddress"].isin(per_ip.index)
+             & (logins["UserName"] != FOCUS_USER)).sum()),
+        "day_id_first": int(whole_day["LogEntry"].min()),
+        "day_id_last": int(whole_day["LogEntry"].max()),
+        "day_rows": len(whole_day),
+        "others_that_day": len(others_that_day),
+        "others_first": others_that_day["Timestamp"].min(),
+        "others_last": others_that_day["Timestamp"].max(),
+        "others_in_time_order": bool(
+            others_that_day.sort_values("LogEntry")["Timestamp"].is_monotonic_increasing),
+        "other_days": other_days["Date"].nunique(),
+        "other_days_mean": float(other_days.groupby("Date").size().mean()),
+        "other_days_max": int(other_days.groupby("Date").size().max()),
+        "other_days_failure_pct": float((other_days["LoginSuccess"] == "Failure").mean() * 100),
+        "other_days_countries": other_days["Country"].value_counts(),
+        "other_days_ips": other_days["IPAddress"].nunique(),
+        "overall_failure_pct": float((user["LoginSuccess"] == "Failure").mean() * 100),
+        "foreign_other_dates": int(((logins["Country"] != "United States")
+                                    & (logins["UserName"] == FOCUS_USER)
+                                    & (logins["Date"] != FOCUS_DATE)).sum()),
+        "next_highest_user_day": not_focus.idxmax(),
+        "next_highest_user_day_attempts": int(not_focus.max()),
+        "fast_pairs_outside": int(fast_outside.sum()),
+        "fast_pairs_outside_top": ordered.loc[fast_outside, "UserName"].value_counts().head(1),
+        "typical_hourly": typical_hourly,
+        "day_hourly": day_hourly,
+    }
+
+
+def chart_focus_user_burst(burst):
+    """Save a grouped bar chart: EJeanneau51's attempts by hour on 2022-07-04
+    vs that user's average attempts per hour on their other active days.
+    Log scale, because the burst is thousands of times larger."""
+    CHART_DIR.mkdir(exist_ok=True)
+    text, muted, grid = "#191919", "#666666", "#e5e5e5"
+    day_color, typical_color = "#f47230", "#257de0"
+
+    hours = np.arange(24)
+    day = burst["day_hourly"].to_numpy()
+    typical = burst["typical_hourly"].to_numpy()
+    width = 0.4
+
+    fig, ax = plt.subplots(figsize=(9, 4.8), dpi=150)
+    fig.patch.set_facecolor("white")
+    ax.bar(hours - width / 2 - 0.01, np.where(day > 0, day, np.nan), width=width,
+           color=day_color, zorder=2, label=f"{FOCUS_DATE:%B} {FOCUS_DATE.day} attempts")
+    ax.bar(hours + width / 2 + 0.01, np.where(typical > 0, typical, np.nan), width=width,
+           color=typical_color, zorder=2,
+           label=f"Average on other active days ({burst['other_days']} days)")
+    for h, value in zip(hours, day):
+        if value > 0:
+            ax.annotate(f"{value:,}", (h - width / 2, value), xytext=(0, 3),
+                        textcoords="offset points", ha="center", va="bottom",
+                        fontsize=7.5, color=text)
+
+    ax.set_yscale("log")
+    ax.set_ylim(0.1, max(day.max(), 1) * 4)
+    ax.yaxis.set_major_formatter(
+        matplotlib.ticker.FuncFormatter(lambda v, _: f"{v:,.10g}"))
+    ax.set_xticks(hours)
+    ax.set_xticklabels([f"{h:02d}" for h in hours], fontsize=8)
+    ax.set_xlabel("Hour of day", color=muted, fontsize=9)
+    ax.set_ylabel("Login attempts (log scale)", color=muted, fontsize=9)
+    ax.set_title(f"{FOCUS_USER}: attempts by hour on {FOCUS_DATE:%Y-%m-%d} vs a typical day",
+                 loc="left", fontsize=12, color=text, pad=14)
+    ax.grid(axis="y", color=grid, linewidth=1, zorder=0)
+    for side in ["top", "right", "left"]:
+        ax.spines[side].set_visible(False)
+    ax.spines["bottom"].set_color(grid)
+    ax.tick_params(colors=muted, length=0)
+    ax.legend(loc="upper right", frameon=False, fontsize=8.5, labelcolor=text)
+
+    fig.tight_layout()
+    fig.savefig(BURST_CHART, facecolor="white")
+    plt.close(fig)
+
+
 # ---------------------------------------------------------------------------
 # Report
 # ---------------------------------------------------------------------------
@@ -773,7 +945,7 @@ def fmt_date(value):
 
 
 def write_facts(logins, employees, basics, emp, fail, post, inactive, nonemp,
-                missing, suspects, holidays, travel):
+                missing, suspects, holidays, travel, order, burst):
     flagged = employees[employees["Flag_DateQualityIssue"]].sort_values("UserName")
     lines = [
         "# FACTS",
@@ -1086,6 +1258,110 @@ def write_facts(logins, employees, basics, emp, fail, post, inactive, nonemp,
         f"({DISTANCE_CHART.relative_to(FACTS_FILE.parent).as_posix()})",
     ]
 
+    def listing(series):
+        return ", ".join(f"{name} ({count:,})" for name, count in series.items()) or "none"
+
+    us_rows = burst["us_rows"]
+    us_text = "; ".join(
+        f"LogEntry {r.LogEntry} at {r.Timestamp:%H:%M:%S}, {r.State}, {r.LoginSuccess}"
+        for r in us_rows.itertuples()) or "none"
+    nxt_user, nxt_date = burst["next_highest_user_day"]
+    lines += [
+        "",
+        "## Part 7: Independent Analysis",
+        "",
+        "### Out-of-order timestamps",
+        "",
+        "- Rule: sorted by LogEntry, a row whose timestamp is earlier than the row before it",
+        f"- **Out-of-order rows: {order['rows']:,}**",
+        f"- By username: {listing(order['by_user'])}",
+        f"- By date: {listing(order['by_date'])}",
+        f"- By country: {listing(order['by_country'])}",
+        f"- Distinct IP addresses: {order['unique_ips']:,} "
+        f"(by first three parts of the address: {listing(order['ip_prefixes'])})",
+        f"- The row just before each one belongs to a different username: "
+        f"{order['before_by_other_user']:,}; to the same username: "
+        f"{order['before_by_same_user']:,}",
+        f"- How far back in time: {order['minutes_back_min']:,.1f} to "
+        f"{order['minutes_back_max']:,.1f} minutes (median {order['minutes_back_median']:,.1f})",
+        "- Note: out-of-order rows can result from delayed or batched logging, clock "
+        "differences between systems, or other system issues. They are not, by "
+        "themselves, evidence of intentional tampering.",
+        "",
+        f"### {FOCUS_USER} on {fmt_date(FOCUS_DATE)}",
+        "",
+        f"- Attempts: {burst['day_attempts']:,} ({burst['day_success']:,} successful, "
+        f"{burst['day_failure']:,} failed)",
+        f"- Attempts from outside the United States: {burst['foreign_attempts']:,}, "
+        f"all failed, from {burst['foreign_first']:%H:%M:%S} to {burst['foreign_last']:%H:%M:%S}",
+        f"- U.S. attempts that day: {us_text}",
+        "",
+        "**Timing and frequency (attempts from outside the U.S.)**",
+        "",
+        f"- Distinct seconds with an attempt: {burst['foreign_distinct_seconds']:,} "
+        f"of {burst['foreign_attempts']:,} attempts",
+        f"- Gaps between consecutive attempts of exactly 1 second: "
+        f"{burst['gap_1s_share']:.2f}% (median gap {burst['gap_median']:g} s, "
+        f"longest {burst['gap_max']:g} s)",
+        f"- Attempts per minute: up to {burst['per_minute_max']}, "
+        f"median {burst['per_minute_median']:g} in active minutes. The first and last "
+        "minutes are partial and can have fewer than 60: "
+        f"{burst['first_minute']:%H:%M} had {burst['first_minute_attempts']}, "
+        f"{burst['last_minute']:%H:%M} had {burst['last_minute_attempts']}",
+        "",
+        "**Source IP addresses (attempts from outside the U.S.)**",
+        "",
+        f"- Distinct IP addresses: {burst['foreign_ips']:,} "
+        f"(by first three parts: {listing(burst['foreign_ip_prefixes'])})",
+        f"- Attempts per IP address: {burst['per_ip_min']} to {burst['per_ip_max']} "
+        f"(median {burst['per_ip_median']:g})",
+        f"- Times these IP addresses appear for any other username: "
+        f"{burst['foreign_ips_used_by_others']:,}",
+        "",
+        "**How the day's LogEntry IDs line up with time**",
+        "",
+        f"- All {burst['day_rows']:,} attempts on {fmt_date(FOCUS_DATE)} have LogEntry "
+        f"{burst['day_id_first']:,} to {burst['day_id_last']:,}",
+        f"- The other {burst['others_that_day']:,} attempts that day (other usernames, "
+        f"{burst['others_first']:%H:%M} to {burst['others_last']:%H:%M}) sit between "
+        f"{FOCUS_USER}'s rows in that ID range; among themselves they are "
+        f"{'in' if burst['others_in_time_order'] else 'not in'} time order",
+        "",
+        "**Other dates**",
+        "",
+        f"- {FOCUS_USER} on {burst['other_days']} other active days: average "
+        f"{burst['other_days_mean']:.1f} attempts per day (most {burst['other_days_max']}), "
+        f"{burst['other_days_failure_pct']:.2f}% failed, "
+        f"{burst['other_days_ips']} distinct IP addresses, countries: "
+        f"{listing(burst['other_days_countries'])}",
+        f"- {FOCUS_USER} failure rate: {burst['overall_failure_pct']:.2f}% overall; "
+        f"{burst['other_days_failure_pct']:.2f}% excluding {fmt_date(FOCUS_DATE)}, "
+        f"which is below the company-wide rate of {basics['failure_pct']:.2f}% (Part 2)",
+        f"- {FOCUS_USER} attempts from outside the U.S. on other dates: "
+        f"{burst['foreign_other_dates']:,}",
+        f"- Highest attempts by any other username on any day: "
+        f"{burst['next_highest_user_day_attempts']:,} ({nxt_user}, {fmt_date(nxt_date)})",
+        f"- Consecutive attempts by the same username 1 second or less apart, anywhere "
+        f"else in the log: {burst['fast_pairs_outside']:,} "
+        f"(most: {listing(burst['fast_pairs_outside_top'])})",
+        "",
+        "**What this does and does not show**",
+        "",
+        f"- Evidence consistent with automated login attempts: one attempt per second "
+        "without a break, rotation across many IP addresses that no other user ever "
+        "used, and every attempt failing.",
+        f"- Not confirmed: unauthorized access. Every attempt from outside the U.S. "
+        f"failed, and the only successful {FOCUS_USER} login that day came from the "
+        "user's usual U.S. state. Confirming or ruling out a compromise would need "
+        "records outside this log (for example, account activity after login, "
+        "password-reset history, or confirmation from the user).",
+        "- Locations are based on IP addresses, which can point to proxies or "
+        "compromised machines rather than where a person actually was.",
+        "",
+        f"![{FOCUS_USER} attempts by hour on {fmt_date(FOCUS_DATE)} vs a typical day]"
+        f"({BURST_CHART.relative_to(FACTS_FILE.parent).as_posix()})",
+    ]
+
     FACTS_FILE.write_text("\n".join(lines) + "\n")
 
 
@@ -1106,8 +1382,11 @@ def main():
     chart_holiday_activity(holidays["table"])
     travel = travel_distance_flags(logins)
     chart_travel_distance(travel["far_pairs"])
+    order = out_of_order_timestamps(logins)
+    burst = focus_user_burst(logins)
+    chart_focus_user_burst(burst)
     write_facts(logins, employees, basics, emp, fail, post, inactive, nonemp,
-                missing, suspects, holidays, travel)
+                missing, suspects, holidays, travel, order, burst)
     print(f"Wrote {FACTS_FILE.name}")
 
 
