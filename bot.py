@@ -27,6 +27,8 @@ TOP_N_FAILURE_RATES = 15
 POST_TERMINATION_FILE = Path(__file__).parent / "post_termination_logins.csv"
 INACTIVE_AS_OF = pd.Timestamp("2022-12-01")
 INACTIVE_DAYS = 30
+MISSING_ENTRIES_FILE = Path(__file__).parent / "missing_log_entries.csv"
+TOP_N_CANDIDATES = 10
 WEEKDAY_ORDER = ["Monday", "Tuesday", "Wednesday", "Thursday",
                  "Friday", "Saturday", "Sunday"]
 
@@ -371,6 +373,95 @@ def non_employee_logins(logins, employees):
     }
 
 
+def missing_log_entries(logins):
+    """Part 4: every LogEntry number missing between the lowest and highest ID.
+
+    LogEntry should rise by exactly 1 per attempt. Any number in that range
+    that does not appear in the log is missing. A "gap" is a run of one or
+    more consecutive missing numbers; each gap is described by the log rows
+    just before and just after it.
+    """
+    ordered = logins.sort_values("LogEntry", ignore_index=True)
+    ids = ordered["LogEntry"]
+    full_range = pd.RangeIndex(ids.min(), ids.max() + 1)
+    missing = full_range.difference(pd.Index(ids))
+
+    pd.DataFrame({"MissingLogEntry": missing}).to_csv(MISSING_ENTRIES_FILE, index=False)
+
+    step = ids.diff()
+    after_gap = ordered[step > 1]
+    before_gap = ordered.loc[after_gap.index - 1]
+    gaps = pd.DataFrame({
+        "FirstMissing": before_gap["LogEntry"].to_numpy() + 1,
+        "MissingCount": (after_gap["LogEntry"].to_numpy()
+                         - before_gap["LogEntry"].to_numpy() - 1),
+        "Date": before_gap["Date"].to_numpy(),
+        "TimeBefore": before_gap["Timestamp"].to_numpy(),
+        "TimeAfter": after_gap["Timestamp"].to_numpy(),
+    })
+    by_date = (
+        gaps.groupby("Date")
+        .agg(Gaps=("FirstMissing", "size"), MissingEntries=("MissingCount", "sum"),
+             FirstGapAfter=("TimeBefore", "min"), LastGapBefore=("TimeAfter", "max"))
+        .reset_index()
+    )
+    return {
+        "first_id": int(ids.min()),
+        "last_id": int(ids.max()),
+        "missing": missing,
+        "gaps": gaps,
+        "gap_sizes": gaps["MissingCount"].value_counts().sort_index(),
+        "by_date": by_date,
+    }
+
+
+def deletion_candidates(logins, missing):
+    """Part 4: screen usernames that could have deleted the missing records.
+
+    The deleted rows themselves are gone, so this cannot name who they
+    belonged to. Instead it asks: who was present every time deletions
+    happened? For each username it counts, over the dates with gaps:
+      - GapDaysActive: dates with any attempt
+      - GapDaysLoggedInBeforeFirstGap: dates with a successful login at or
+        before the first gap of that day (logged in before deletions began)
+    Ranked by the second count, then the first, then UserName.
+
+    Limitations: the timestamps around a gap show where in the sequence
+    records are missing, not when they were deleted; deletion could have
+    happened later. This screen assumes deletions happened on the gap dates,
+    and it identifies potential candidates only. It does not prove who, if
+    anyone, deleted records.
+    """
+    first_gap = missing["by_date"].set_index("Date")["FirstGapAfter"]
+    on_gap_days = logins[logins["Date"].isin(first_gap.index)]
+    before_first_gap = on_gap_days[
+        (on_gap_days["LoginSuccess"] == "Success")
+        & (on_gap_days["Timestamp"] <= on_gap_days["Date"].map(first_gap))
+    ]
+    screen = pd.DataFrame({
+        "GapDaysActive": on_gap_days.groupby("UserName")["Date"].nunique(),
+        "GapDaysLoggedInBeforeFirstGap":
+            before_first_gap.groupby("UserName")["Date"].nunique(),
+    })
+    # A username with no qualifying login on any gap day really has 0 such days.
+    screen["GapDaysLoggedInBeforeFirstGap"] = (
+        screen["GapDaysLoggedInBeforeFirstGap"].fillna(0).astype("int64"))
+    screen = (
+        screen.reset_index()
+        .sort_values(["GapDaysLoggedInBeforeFirstGap", "GapDaysActive", "UserName"],
+                     ascending=[False, False, True], kind="mergesort",
+                     ignore_index=True)
+    )
+    return {
+        "gap_days": len(first_gap),
+        "top": screen.head(TOP_N_CANDIDATES),
+        "all_days_count": int((screen["GapDaysLoggedInBeforeFirstGap"]
+                               == len(first_gap)).sum()),
+        "one_short_count": int((screen["GapDaysLoggedInBeforeFirstGap"]
+                                == len(first_gap) - 1).sum()),
+    }
+
+
 # ---------------------------------------------------------------------------
 # Report
 # ---------------------------------------------------------------------------
@@ -379,7 +470,8 @@ def fmt_date(value):
     return "(blank)" if pd.isna(value) else value.strftime("%Y-%m-%d")
 
 
-def write_facts(logins, employees, basics, emp, fail, post, inactive, nonemp):
+def write_facts(logins, employees, basics, emp, fail, post, inactive, nonemp,
+                missing, suspects):
     flagged = employees[employees["Flag_DateQualityIssue"]].sort_values("UserName")
     lines = [
         "# FACTS",
@@ -536,6 +628,64 @@ def write_facts(logins, employees, basics, emp, fail, post, inactive, nonemp):
     ]
     for row in nonemp["failures_by_country"].itertuples(index=False):
         lines.append(f"| {row.Country} | {row.FailedAttempts:,} |")
+
+    sizes = ", ".join(
+        f"{count} gap{'s' if count != 1 else ''} of {size}"
+        for size, count in missing["gap_sizes"].items())
+    lines += [
+        "",
+        "## Part 4: Data Integrity",
+        "",
+        "### Missing LogEntry numbers",
+        "",
+        f"- LogEntry range: {missing['first_id']:,} to {missing['last_id']:,}",
+        f"- **Missing LogEntry numbers: {len(missing['missing']):,}**",
+        f"- Full list: [{MISSING_ENTRIES_FILE.name}]({MISSING_ENTRIES_FILE.name}) "
+        "(sorted ascending)",
+        f"- These fall in {len(missing['gaps']):,} gaps ({sizes}) "
+        f"on {len(missing['by_date'])} dates",
+        "",
+        "| Date | Gaps | Missing entries | First gap after | Last gap before |",
+        "|---|---:|---:|---|---|",
+    ]
+    for row in missing["by_date"].itertuples(index=False):
+        lines.append(
+            f"| {fmt_date(row.Date)} | {row.Gaps} | {row.MissingEntries} | "
+            f"{row.FirstGapAfter:%Y-%m-%d %H:%M:%S} | {row.LastGapBefore:%Y-%m-%d %H:%M:%S} |"
+        )
+
+    lines += [
+        "",
+        "### Deletion candidate screen",
+        "",
+        f"- For each of the {suspects['gap_days']} dates with gaps: who had any attempt, "
+        "and who had a successful login at or before that day's first gap",
+        f"- Usernames logged in before the first gap on all {suspects['gap_days']} dates: "
+        f"{suspects['all_days_count']}; on {suspects['gap_days'] - 1} of "
+        f"{suspects['gap_days']}: {suspects['one_short_count']}",
+        "",
+        "**Limitations of this screen:**",
+        "",
+        "- The timestamps around each gap show *where* in the log sequence records "
+        "are missing. They do not establish *when* the records were deleted; the "
+        "deletion could have happened at any later time.",
+        "- This screen assumes the deletions happened on the gap dates, after that "
+        "day's first gap. If that assumption is wrong, the ranking does not apply.",
+        "- Being logged in at the time is not evidence of deleting anything. The login "
+        "log does not record who changed the log itself, and someone with direct "
+        "database access may not appear in it at all.",
+        "- **This identifies potential candidates for follow-up. It does not prove "
+        "that any user is responsible.**",
+        "",
+        "| Rank | UserName | Gap dates logged in before first gap | Gap dates with any attempt |",
+        "|---:|---|---:|---:|",
+    ]
+    for rank, row in enumerate(suspects["top"].itertuples(index=False), start=1):
+        lines.append(
+            f"| {rank} | {row.UserName} | {row.GapDaysLoggedInBeforeFirstGap} of "
+            f"{suspects['gap_days']} | {row.GapDaysActive} of {suspects['gap_days']} |"
+        )
+
     FACTS_FILE.write_text("\n".join(lines) + "\n")
 
 
@@ -550,7 +700,10 @@ def main():
     post = post_termination_logins(logins, employees)
     inactive = inactive_employees(logins, employees)
     nonemp = non_employee_logins(logins, employees)
-    write_facts(logins, employees, basics, emp, fail, post, inactive, nonemp)
+    missing = missing_log_entries(logins)
+    suspects = deletion_candidates(logins, missing)
+    write_facts(logins, employees, basics, emp, fail, post, inactive, nonemp,
+                missing, suspects)
     print(f"Wrote {FACTS_FILE.name}")
 
 
